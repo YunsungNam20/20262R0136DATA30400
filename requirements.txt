@@ -1,0 +1,7 @@
+numpy
+tqdm
+torch
+transformers>=4.40
+bm25s
+PyStemmer
+openai  # only for src/llm/augment.py

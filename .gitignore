@@ -1,0 +1,22 @@
+# local only
+scratch/
+annotated/
+
+# data and generated files
+data/
+cache/
+checkpoints/
+outputs/*.csv
+!outputs/.gitkeep
+logs/
+hf/
+
+# python
+__pycache__/
+*.pyc
+.venv/
+.ipynb_checkpoints/
+
+# secrets / OS
+.env
+.DS_Store
