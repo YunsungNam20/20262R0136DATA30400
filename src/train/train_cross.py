@@ -17,6 +17,14 @@ from src.utils.data import all_item_texts, query_text
 from src.utils.seed import set_seed
 
 
+def save(model, tok, out, args):
+    out.mkdir(parents=True, exist_ok=True)
+    model.save_pretrained(out)
+    tok.save_pretrained(out)
+    (out / "train_args.json").write_text(json.dumps(vars(args), indent=2))
+    print(f"saved → {out}", flush=True)
+
+
 def main():
     set_seed(42)
     p = argparse.ArgumentParser()
@@ -87,11 +95,10 @@ def main():
             sched.step()
             pbar.set_postfix(loss=f"{loss.item():.3f}")
 
-    Path(args.out).mkdir(parents=True, exist_ok=True)
-    model.save_pretrained(args.out)
-    tok.save_pretrained(args.out)
-    (Path(args.out) / "train_args.json").write_text(json.dumps(vars(args), indent=2))
-    print(f"saved → {args.out}")
+        # save every epoch so a crash does not lose finished epochs
+        save(model, tok, Path(args.out) / f"epoch{ep + 1}", args)
+
+    save(model, tok, Path(args.out), args)
 
 
 if __name__ == "__main__":
