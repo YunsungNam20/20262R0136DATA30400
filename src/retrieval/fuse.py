@@ -60,7 +60,8 @@ def main():
         assert all(r[0] == runs[0][0] for r in runs)
         gold_map = {q["qid"]: q["gold"] for q in data["splits"]["valid"]}
         gold = [gold_map[q] for q in runs[0][0]]
-        grid = [0.0, 0.1, 0.2, 0.3, 0.5, 0.7, 1.0]
+        # wide grid: a run may deserve more weight than the first one
+        grid = [0.0, 0.1, 0.2, 0.3, 0.5, 0.7, 1.0, 1.5, 2.0, 3.0]
         best = (None, None)
         for rest in itertools.product(grid, repeat=len(runs) - 1):
             w = [1.0, *rest]
@@ -68,6 +69,7 @@ def main():
             key = (r[10], r[100])
             if best[0] is None or key > best[0]:
                 best = (key, w)
+                print(f"  w={w}  R@10={key[0]:.4f}  R@100={key[1]:.4f}", flush=True)
         weights = best[1]
         print(f"best weights {dict(zip(args.inputs, weights))}  valid R@10={best[0][0]:.4f}")
     (CAND_DIR / f"{args.name}_weights.json").write_text(

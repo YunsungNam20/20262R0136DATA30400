@@ -133,6 +133,7 @@ def main():
     use_amp = device == "cuda"
     scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
 
+    best = None
     for ep in range(args.epochs):
         model.train()
         pbar = tqdm(dl, desc=f"epoch {ep + 1}/{args.epochs}")
@@ -174,12 +175,24 @@ def main():
 
         if not args.no_eval and args.train_split != "full":
             r = evaluate(model, data, args.eval_split, item_texts, args, device)
-            print(f"[epoch {ep + 1}] {args.eval_split} R@10={r[10]:.4f} R@100={r[100]:.4f}")
+            print(f"[epoch {ep + 1}] {args.eval_split} R@10={r[10]:.4f} R@100={r[100]:.4f}",
+                  flush=True)
+            # keep the epoch with the best recall@100 (what the reranker sees)
+            key = (r[100], r[10])
+            if best is None or key > best:
+                best = key
+                save(model, args.out, args, ep + 1)
+        else:
+            save(model, args.out, args, ep + 1)
+    if best is not None:
+        print(f"best {args.eval_split} R@100={best[0]:.4f} R@10={best[1]:.4f}")
 
-    Path(args.out).mkdir(parents=True, exist_ok=True)
-    model.save(args.out)
-    (Path(args.out) / "train_args.json").write_text(json.dumps(vars(args), indent=2))
-    print(f"saved → {args.out}")
+
+def save(model, out, args, epoch):
+    Path(out).mkdir(parents=True, exist_ok=True)
+    model.save(out)
+    (Path(out) / "train_args.json").write_text(json.dumps({**vars(args), "epoch": epoch}, indent=2))
+    print(f"saved epoch {epoch} → {out}", flush=True)
 
 
 if __name__ == "__main__":
