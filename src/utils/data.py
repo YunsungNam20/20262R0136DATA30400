@@ -37,7 +37,7 @@ def _clip(text: str, max_words: int) -> str:
 
 def item_text(item: dict, expansion: str = "", max_desc_words: int = 120,
               fields=("title", "store", "features", "description")) -> str:
-    parts = []
+    parts, head = [], 0
     for k in fields:
         v = item.get(k) or ""
         if not v:
@@ -45,8 +45,11 @@ def item_text(item: dict, expansion: str = "", max_desc_words: int = 120,
         if k == "description":
             v = _clip(v, max_desc_words)  # title first, long descriptions clipped
         parts.append(v)
+        if k in ("title", "store"):
+            head = len(parts)
     if expansion:
-        parts.append(expansion)
+        # right after title/store so encoders with a short max length still see it
+        parts.insert(head, expansion)
     return " | ".join(parts)
 
 
