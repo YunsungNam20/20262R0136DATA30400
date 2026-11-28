@@ -20,3 +20,4 @@ __pycache__/
 # secrets / OS
 .env
 .DS_Store
+llm_logs/calls.jsonl
