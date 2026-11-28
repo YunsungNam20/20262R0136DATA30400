@@ -7,4 +7,5 @@ scipy
 PyStemmer
 sentencepiece  # DeBERTa-v3 tokenizer
 protobuf
+tiktoken  # tokenizer conversion fallback in recent transformers
 openai  # only for src/llm/augment.py

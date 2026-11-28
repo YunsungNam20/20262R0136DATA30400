@@ -14,6 +14,15 @@ def get_device():
     return "cpu"
 
 
+def load_tokenizer(name_or_path):
+    # sentencepiece models (e.g. DeBERTa-v3) can fail fast-tokenizer conversion
+    try:
+        return AutoTokenizer.from_pretrained(name_or_path)
+    except (ValueError, OSError) as e:
+        print(f"fast tokenizer failed ({type(e).__name__}), using the slow one", flush=True)
+        return AutoTokenizer.from_pretrained(name_or_path, use_fast=False)
+
+
 def mean_pool(last_hidden, mask):
     m = mask.unsqueeze(-1).to(last_hidden.dtype)
     return (last_hidden * m).sum(1) / m.sum(1).clamp(min=1e-9)

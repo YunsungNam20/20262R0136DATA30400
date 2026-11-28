@@ -12,7 +12,7 @@ from tqdm import tqdm
 from transformers import (AutoModelForSequenceClassification, AutoTokenizer,
                           get_linear_schedule_with_warmup)
 
-from src.models.encoder import get_device
+from src.models.encoder import get_device, load_tokenizer
 from src.utils.cands import load_cands, load_data
 from src.utils.data import all_item_texts, query_text
 from src.utils.seed import set_seed
@@ -59,7 +59,7 @@ def main():
         pool = [c for c in idx[pos_of[r["qid"]]][:args.neg_hi].tolist() if c != r["gold"]]
         groups.append((r["reviews"], r["gold"], pool))
 
-    tok = AutoTokenizer.from_pretrained(args.base)
+    tok = load_tokenizer(args.base)
     model = AutoModelForSequenceClassification.from_pretrained(args.base, num_labels=1).to(device)
     if args.grad_ckpt:
         model.gradient_checkpointing_enable()

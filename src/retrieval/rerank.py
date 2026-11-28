@@ -7,7 +7,7 @@ import torch
 from tqdm import tqdm
 from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
-from src.models.encoder import get_device
+from src.models.encoder import get_device, load_tokenizer
 from src.utils.cands import CAND_DIR, load_cands, load_data, recall_at, report, save_cands
 from src.utils.data import all_item_texts, query_text
 from src.utils.seed import set_seed
@@ -62,7 +62,7 @@ def main():
     device = get_device()
     data = load_data()
     item_texts = all_item_texts(data, args.expand)
-    tok = AutoTokenizer.from_pretrained(args.model)
+    tok = load_tokenizer(args.model)
     model = AutoModelForSequenceClassification.from_pretrained(args.model)
     K = args.topk
     w_path = CAND_DIR / f"{args.name}_mix.json"
