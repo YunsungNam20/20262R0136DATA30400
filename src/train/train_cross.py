@@ -2,6 +2,7 @@
 import argparse
 import json
 import random
+import time
 from pathlib import Path
 
 import torch
@@ -40,6 +41,11 @@ def main():
     p.add_argument("--max_len", type=int, default=320)
     p.add_argument("--wpr", type=int, default=40)
     p.add_argument("--expand", action="store_true")
+    p.add_argument("--warmup", type=float, default=0.1)
+    p.add_argument("--accum", type=int, default=1, help="gradient accumulation steps")
+    p.add_argument("--bf16", action="store_true", help="bf16 autocast (needed for DeBERTa-v3)")
+    p.add_argument("--grad_ckpt", action="store_true", help="gradient checkpointing to save memory")
+    p.add_argument("--max_steps", type=int, default=0, help="smoke test: stop after N batches")
     args = p.parse_args()
 
     device = get_device()
@@ -55,20 +61,26 @@ def main():
 
     tok = AutoTokenizer.from_pretrained(args.base)
     model = AutoModelForSequenceClassification.from_pretrained(args.base, num_labels=1).to(device)
+    if args.grad_ckpt:
+        model.gradient_checkpointing_enable()
 
-    dl =DataLoader(groups, batch_size=args.q_per_batch, shuffle=True, collate_fn=lambda b: b,
+    dl = DataLoader(groups, batch_size=args.q_per_batch, shuffle=True, collate_fn=lambda b: b,
                     generator=torch.Generator().manual_seed(42))
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
-    total = len(dl) * args.epochs
-    sched = get_linear_schedule_with_warmup(opt, int(0.1 * total), total)
+    total = len(dl) * args.epochs // args.accum
+    sched = get_linear_schedule_with_warmup(opt, int(args.warmup * total), total)
     use_amp = device == "cuda"
-    scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
+    amp_dtype = torch.bfloat16 if args.bf16 else torch.float16
+    # bf16 has fp32 range, so no loss scaling is needed
+    scaler = torch.amp.GradScaler("cuda", enabled=use_amp and not args.bf16)
     G = args.n_neg + 1
+    t0 = time.time()
 
     for ep in range(args.epochs):
         model.train()
         pbar = tqdm(dl, desc=f"cross epoch {ep + 1}/{args.epochs}")
-        for batch in pbar:
+        opt.zero_grad(set_to_none=True)
+        for step, batch in enumerate(pbar):
             q_list, i_list = [], []
             for reviews, gold, pool in batch:
                 revs = [r for r in reviews if r]
@@ -82,18 +94,26 @@ def main():
                     i_list.append(item_texts[it])
             enc = tok(q_list, i_list, padding=True, truncation="longest_first",
                       max_length=args.max_len, return_tensors="pt").to(device)
-            with torch.autocast(device_type="cuda", dtype=torch.float16, enabled=use_amp):
+            with torch.autocast(device_type="cuda", dtype=amp_dtype, enabled=use_amp):
                 logits = model(**enc).logits.view(-1, G).float()
                 loss = F.cross_entropy(logits, torch.zeros(len(batch), dtype=torch.long,
                                                            device=device))
-            opt.zero_grad(set_to_none=True)
-            scaler.scale(loss).backward()
-            scaler.unscale_(opt)
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-            scaler.step(opt)
-            scaler.update()
-            sched.step()
+            scaler.scale(loss / args.accum).backward()
+            if (step + 1) % args.accum == 0:
+                scaler.unscale_(opt)
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                scaler.step(opt)
+                scaler.update()
+                sched.step()
+                opt.zero_grad(set_to_none=True)
             pbar.set_postfix(loss=f"{loss.item():.3f}")
+
+            if args.max_steps and step + 1 >= args.max_steps:
+                sec = (time.time() - t0) / (step + 1)
+                mem = torch.cuda.max_memory_allocated() / 2**30 if use_amp else 0
+                print(f"\nsmoke test: {sec:.2f} s/batch, peak GPU memory {mem:.1f} GiB, "
+                      f"estimated epoch {sec * len(dl) / 3600:.1f} h ({len(dl)} batches)")
+                return
 
         # save every epoch so a crash does not lose finished epochs
         save(model, tok, Path(args.out) / f"epoch{ep + 1}", args)

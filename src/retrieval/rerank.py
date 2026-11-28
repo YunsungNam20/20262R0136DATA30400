@@ -14,7 +14,8 @@ from src.utils.seed import set_seed
 
 
 @torch.no_grad()
-def cross_scores(model, tok, rows, idx, item_texts, K, wpr, max_len, bs, device):
+def cross_scores(model, tok, rows, idx, item_texts, K, wpr, max_len, bs, device,
+                 amp_dtype=torch.float16):
     model.eval().to(device)
     use_amp = device == "cuda"
     out = np.zeros((len(rows), K), dtype=np.float32)
@@ -26,7 +27,7 @@ def cross_scores(model, tok, rows, idx, item_texts, K, wpr, max_len, bs, device)
                   [item_texts[idx[qi, j]] for qi, j in chunk],
                   padding=True, truncation="longest_first", max_length=max_len,
                   return_tensors="pt").to(device)
-        with torch.autocast(device_type="cuda", dtype=torch.float16, enabled=use_amp):
+        with torch.autocast(device_type="cuda", dtype=amp_dtype, enabled=use_amp):
             lg = model(**enc).logits.squeeze(-1).float().cpu().numpy()
         for (qi, j), v in zip(chunk, lg):
             out[qi, j] = v
@@ -55,6 +56,7 @@ def main():
     p.add_argument("--bs", type=int, default=128)
     p.add_argument("--expand", action="store_true")
     p.add_argument("--mix_from", default=None, help="load mixing weight saved by a previous run")
+    p.add_argument("--bf16", action="store_true", help="bf16 autocast (needed for DeBERTa-v3)")
     args = p.parse_args()
 
     device = get_device()
@@ -71,7 +73,7 @@ def main():
         rows_map = {r["qid"]: r for r in data["splits"][split]}
         rows = [rows_map[q] for q in qids]
         cs = cross_scores(model, tok, rows, idx, item_texts, K, args.wpr, args.max_len,
-                          args.bs, device)
+                          args.bs, device, torch.bfloat16 if args.bf16 else torch.float16)
         if w is None:
             if split != "valid":
                 raise ValueError("process valid first or pass --mix_from")
