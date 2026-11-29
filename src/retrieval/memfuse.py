@@ -35,17 +35,22 @@ def memory_scores(tok, docs, rows, k):
     return items[idx], sc
 
 
-def fuse(base_idx, base_sc, mem_items, mem_sc, beta, topk):
+def fuse(base_idx, base_sc, mem_items, mem_sc, beta, topk, base_k):
+    """Scores are z-normalised only over the base's own reranked window (first base_k):
+    rerank stores placeholder scores below it, which would squash the z-scores."""
     out = np.empty((len(base_idx), topk), dtype=np.int64)
     for i in range(len(base_idx)):
-        zb = dict(zip(base_idx[i].tolist(), zrow(base_sc[i])))
+        row = base_idx[i].tolist()
+        zt = zrow(base_sc[i, :base_k])
+        lo_b = zt.min()
+        zb = {c: (zt[j] if j < base_k else lo_b - 0.01 * (j - base_k + 1)) for j, c in enumerate(row)}
         zm = dict(zip(mem_items[i].tolist(), zrow(mem_sc[i])))
-        lo_b, lo_m = min(zb.values()), min(zm.values())
-        cand = set(base_idx[i, :topk].tolist()) | set(zm)
-        score = {c: zb.get(c, lo_b) + beta * zm.get(c, lo_m) for c in cand}
+        lo_m = min(zm.values())
+        cand = set(row[:topk]) | set(zm)
+        score = {c: zb.get(c, lo_b - 10) + beta * zm.get(c, lo_m) for c in cand}
         top = sorted(score, key=score.get, reverse=True)[:topk]
-        rest = [c for c in base_idx[i].tolist() if c not in set(top)]
-        out[i] = (top + rest)[:topk]
+        seen = set(top)
+        out[i] = (top + [c for c in row if c not in seen])[:topk]
     return out
 
 
@@ -58,6 +63,7 @@ def main():
     p.add_argument("--mem_frac", type=float, default=0.5, help="share of valid items given memory")
     p.add_argument("--n_mem", type=int, default=2, help="reviews moved to memory in simulation")
     p.add_argument("--beta", type=float, default=None, help="skip the valid search")
+    p.add_argument("--base_k", type=int, default=30, help="reranked window of the base run")
     args = p.parse_args()
     name = args.name or f"{args.base}_mem"
     rng = random.Random(42)
@@ -85,15 +91,15 @@ def main():
 
     if args.beta is None:
         best = (-1, 0.0)
-        for beta in (0, 0.1, 0.2, 0.3, 0.5, 0.7, 1.0, 1.5, 2.0):
-            r = recall_at(fuse(bi, bs, mi, ms, beta, args.topk), gold, ks=(10,))
+        for beta in (0, 0.05, 0.1, 0.2, 0.3, 0.5, 0.7, 1.0, 1.5):
+            r = recall_at(fuse(bi, bs, mi, ms, beta, args.topk, args.base_k), gold, ks=(10,))
             print(f"beta={beta:<4} valid-sim R@10={r[10]:.4f}", flush=True)
             if r[10] > best[0]:
                 best = (r[10], beta)
         beta = best[1]
     else:
         beta = args.beta
-    new = fuse(bi, bs, mi, ms, beta, args.topk)
+    new = fuse(bi, bs, mi, ms, beta, args.topk, args.base_k)
     hit = lambda idx, m: np.mean([g in row[:10] for g, row, k in zip(gold, idx, m) if k])
     print(f"beta={beta}: R@10 on simulated in-memory queries {hit(bi, in_mem):.4f} -> "
           f"{hit(new, in_mem):.4f}, others {hit(bi, ~in_mem):.4f} -> {hit(new, ~in_mem):.4f}")
@@ -102,7 +108,7 @@ def main():
     docs = {r["gold"]: join(r["reviews"]) for r in S["full"]}
     mi, ms = memory_scores(tok, docs, S["test"], args.mem_k)
     qids, bi, bs = load_cands(args.base, "test")
-    new = fuse(bi, bs, mi, ms, beta, args.topk)
+    new = fuse(bi, bs, mi, ms, beta, args.topk, args.base_k)
     save_cands(name, "test", qids, new, np.zeros(new.shape, dtype=np.float32))
     changed = np.mean([set(a[:10]) != set(b[:10]) for a, b in zip(new, bi)])
     print(f"[{name}/test] saved, top-10 changed for {changed:.1%} of queries")
