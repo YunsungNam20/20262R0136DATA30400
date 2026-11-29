@@ -41,6 +41,7 @@ def main():
     p.add_argument("--max_len", type=int, default=320)
     p.add_argument("--wpr", type=int, default=40)
     p.add_argument("--expand", action="store_true")
+    p.add_argument("--pseudo", default=None, help="pseudo-label json from src.train.pseudo_label")
     p.add_argument("--warmup", type=float, default=0.1)
     p.add_argument("--accum", type=int, default=1, help="gradient accumulation steps")
     p.add_argument("--bf16", action="store_true", help="bf16 autocast (needed for DeBERTa-v3)")
@@ -58,6 +59,20 @@ def main():
     for r in rows:
         pool = [c for c in idx[pos_of[r["qid"]]][:args.neg_hi].tolist() if c != r["gold"]]
         groups.append((r["reviews"], r["gold"], pool))
+    if args.pseudo:
+        # confident test predictions as extra training queries (self-training)
+        n0 = len(groups)
+        by_split = {}
+        for e in json.loads(Path(args.pseudo).read_text()):
+            by_split.setdefault(e["split"], []).append(e)
+        for split, lst in by_split.items():
+            rmap = {r["qid"]: r for r in data["splits"][split]}
+            q2, i2, _ = load_cands(args.cands, split)
+            p2 = {q: i for i, q in enumerate(q2)}
+            for e in lst:
+                pool = [c for c in i2[p2[e["qid"]]][:args.neg_hi].tolist() if c != e["item"]]
+                groups.append((rmap[e["qid"]]["reviews"], e["item"], pool))
+        print(f"pseudo-label queries +{len(groups) - n0}", flush=True)
 
     tok = load_tokenizer(args.base)
     model = AutoModelForSequenceClassification.from_pretrained(args.base, num_labels=1).to(device)
