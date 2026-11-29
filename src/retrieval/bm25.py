@@ -189,18 +189,35 @@ def main():
     p.add_argument("--mode", default="concat", choices=["concat", "per_review"])
     p.add_argument("--combine", default="zmean", choices=["zmean", "zmax", "rrf"])
     p.add_argument("--expand", action="store_true", help="append LLM-generated item expansions")
+    p.add_argument("--train_reviews", action="store_true",
+                   help="append the reviews of labeled queries to their gold items "
+                        "(valid uses train-split reviews only, test uses all labeled reviews)")
     p.add_argument("--name", default=None)
     args = p.parse_args()
-    name = args.name or ("bm25_exp" if args.expand else "bm25")
+    name = args.name or ("bm25_exp" if args.expand else "bm25") + ("_rev" if args.train_reviews else "")
     cfg = {k: getattr(args, k) for k in ("qtf", "k3", "prune", "mode", "combine")}
 
     data = load_data()
     tok = Tokenizer(args.stem)
-    index = BM25Index([tok(t) for t in all_item_texts(data, args.expand, max_desc_words=0)],
-                      k1=args.k1, b=args.b)
+    base = all_item_texts(data, args.expand, max_desc_words=0)
+    indexes = {}
+
+    def get_index(split):
+        mem = None
+        if args.train_reviews:
+            assert split != "train", "train queries would see their own reviews"
+            mem = "train" if split == "valid" else "full"
+        if mem not in indexes:
+            texts = list(base)
+            if mem:
+                for r in data["splits"][mem]:
+                    texts[r["gold"]] += " | " + " ".join(x for x in r["reviews"] if x)
+            indexes[mem] = BM25Index([tok(t) for t in texts], k1=args.k1, b=args.b)
+        return indexes[mem]
+
     for split in args.splits:
         rows = data["splits"][split]
-        idx, sc = retrieve(index, tok, rows, cfg, k=args.k)
+        idx, sc = retrieve(get_index(split), tok, rows, cfg, k=args.k)
         save_cands(name, split, [r["qid"] for r in rows], idx, sc)
         report(name, split, data)
 
