@@ -42,6 +42,11 @@ def main():
     p.add_argument("--wpr", type=int, default=40)
     p.add_argument("--expand", action="store_true")
     p.add_argument("--pseudo", default=None, help="pseudo-label json from src.train.pseudo_label")
+    p.add_argument("--memory", action="store_true", help="append labeled reviews to items")
+    p.add_argument("--mem_n", type=int, default=2, help="memory reviews per item")
+    p.add_argument("--mem_p", type=float, default=0.5,
+                   help="share of labeled queries whose gold gets a self-split memory")
+    p.add_argument("--mem_wpr", type=int, default=40)
     p.add_argument("--warmup", type=float, default=0.1)
     p.add_argument("--accum", type=int, default=1, help="gradient accumulation steps")
     p.add_argument("--bf16", action="store_true", help="bf16 autocast (needed for DeBERTa-v3)")
@@ -58,7 +63,7 @@ def main():
     groups = []
     for r in rows:
         pool = [c for c in idx[pos_of[r["qid"]]][:args.neg_hi].tolist() if c != r["gold"]]
-        groups.append((r["reviews"], r["gold"], pool))
+        groups.append((r["reviews"], r["gold"], pool, "lab"))
     if args.pseudo:
         # confident test predictions as extra training queries (self-training)
         n0 = len(groups)
@@ -71,8 +76,13 @@ def main():
             p2 = {q: i for i, q in enumerate(q2)}
             for e in lst:
                 pool = [c for c in i2[p2[e["qid"]]][:args.neg_hi].tolist() if c != e["item"]]
-                groups.append((rmap[e["qid"]]["reviews"], e["item"], pool))
+                groups.append((rmap[e["qid"]]["reviews"], e["item"], pool, "pseudo"))
         print(f"pseudo-label queries +{len(groups) - n0}", flush=True)
+
+    if args.memory:
+        from src.utils.memory import MemoryText, build_memory
+        mem = build_memory(rows)  # labeled train reviews only; valid stays unseen
+        mtext = MemoryText(data, args.expand, args.mem_n, args.mem_wpr)
 
     tok = load_tokenizer(args.base)
     model = AutoModelForSequenceClassification.from_pretrained(args.base, num_labels=1).to(device)
@@ -97,16 +107,29 @@ def main():
         opt.zero_grad(set_to_none=True)
         for step, batch in enumerate(pbar):
             q_list, i_list = [], []
-            for reviews, gold, pool in batch:
+            for reviews, gold, pool, kind in batch:
                 revs = [r for r in reviews if r]
                 random.shuffle(revs)
+                gold_mem = None
+                if args.memory:
+                    if kind == "lab":
+                        # self-split: some of the query's reviews describe its gold item
+                        if random.random() < args.mem_p and len(revs) > args.mem_n:
+                            gold_mem, revs = revs[:args.mem_n], revs[args.mem_n:]
+                    elif gold in mem:
+                        gold_mem = mtext.sample(mem[gold])
                 q = query_text(revs, args.wpr)
                 negs = random.sample(pool, min(args.n_neg, len(pool)))
                 while len(negs) < args.n_neg:
                     negs.append(random.randrange(len(item_texts)))
-                for it in [gold] + negs:
+                for j, it in enumerate([gold] + negs):
                     q_list.append(q)
-                    i_list.append(item_texts[it])
+                    if not args.memory:
+                        i_list.append(item_texts[it])
+                    elif j == 0:
+                        i_list.append(mtext(it, gold_mem))
+                    else:
+                        i_list.append(mtext(it, mtext.sample(mem[it]) if it in mem else None))
             enc = tok(q_list, i_list, padding=True, truncation="longest_first",
                       max_length=args.max_len, return_tensors="pt").to(device)
             with torch.autocast(device_type="cuda", dtype=amp_dtype, enabled=use_amp):

@@ -34,6 +34,26 @@ def cross_scores(model, tok, rows, idx, item_texts, K, wpr, max_len, bs, device,
     return out
 
 
+def memory_view(data, split, rows, args):
+    """Item texts with labeled-review memory. valid: train memory plus a self-split memory
+    for a share of valid golds (simulating repeated items); test: all labeled reviews."""
+    import random
+    from src.utils.memory import MemoryText, build_memory
+    S = data["splits"]
+    mem = build_memory(S["train"] if split == "valid" else S["full"])
+    mt = MemoryText(data, args.expand, args.mem_n, args.mem_wpr)
+    rows = [dict(r) for r in rows]
+    if split == "valid":
+        rng = random.Random(42)
+        for r in rows:
+            revs = [x for x in r["reviews"] if x]
+            if rng.random() < args.mem_sim and len(revs) > args.mem_n:
+                rng.shuffle(revs)
+                mem[r["gold"]], r["reviews"] = revs[:args.mem_n], revs[args.mem_n:]
+    texts = [mt(i, mem.get(i)) for i in range(len(data["items"]))]
+    return rows, texts
+
+
 def z(x):
     return (x - x.mean(1, keepdims=True)) / (x.std(1, keepdims=True) + 1e-6)
 
@@ -57,6 +77,11 @@ def main():
     p.add_argument("--expand", action="store_true")
     p.add_argument("--mix_from", default=None, help="load mixing weight saved by a previous run")
     p.add_argument("--bf16", action="store_true", help="bf16 autocast (needed for DeBERTa-v3)")
+    p.add_argument("--memory", action="store_true", help="append labeled reviews to items")
+    p.add_argument("--mem_n", type=int, default=2)
+    p.add_argument("--mem_wpr", type=int, default=40)
+    p.add_argument("--mem_sim", type=float, default=0.5,
+                   help="valid only: share of queries whose gold gets a self-split memory")
     args = p.parse_args()
 
     device = get_device()
@@ -72,7 +97,10 @@ def main():
         qids, idx, sc = load_cands(args.cands, split)
         rows_map = {r["qid"]: r for r in data["splits"][split]}
         rows = [rows_map[q] for q in qids]
-        cs = cross_scores(model, tok, rows, idx, item_texts, K, args.wpr, args.max_len,
+        texts = item_texts
+        if args.memory:
+            rows, texts = memory_view(data, split, rows, args)
+        cs = cross_scores(model, tok, rows, idx, texts, K, args.wpr, args.max_len,
                           args.bs, device, torch.bfloat16 if args.bf16 else torch.float16)
         if w is None:
             if split != "valid":
