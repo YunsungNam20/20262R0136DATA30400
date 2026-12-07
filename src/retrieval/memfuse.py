@@ -35,10 +35,11 @@ def memory_scores(tok, docs, rows, k):
     return items[idx], sc
 
 
-def fuse(base_idx, base_sc, mem_items, mem_sc, beta, topk, base_k):
+def fuse(base_idx, base_sc, mem_items, mem_sc, beta, topk, base_k, return_scores=False):
     """Scores are z-normalised only over the base's own reranked window (first base_k):
     rerank stores placeholder scores below it, which would squash the z-scores."""
     out = np.empty((len(base_idx), topk), dtype=np.int64)
+    out_sc = np.empty((len(base_idx), topk), dtype=np.float32)
     for i in range(len(base_idx)):
         row = base_idx[i].tolist()
         zt = zrow(base_sc[i, :base_k])
@@ -50,8 +51,11 @@ def fuse(base_idx, base_sc, mem_items, mem_sc, beta, topk, base_k):
         score = {c: zb.get(c, lo_b - 10) + beta * zm.get(c, lo_m) for c in cand}
         top = sorted(score, key=score.get, reverse=True)[:topk]
         seen = set(top)
-        out[i] = (top + [c for c in row if c not in seen])[:topk]
-    return out
+        rest = [c for c in row if c not in seen]
+        out[i] = (top + rest)[:topk]
+        s_top = [score[c] for c in top]
+        out_sc[i] = (s_top + [s_top[-1] - 1 - j for j in range(len(rest))])[:topk]
+    return (out, out_sc) if return_scores else out
 
 
 def main():
@@ -108,8 +112,8 @@ def main():
     docs = {r["gold"]: join(r["reviews"]) for r in S["full"]}
     mi, ms = memory_scores(tok, docs, S["test"], args.mem_k)
     qids, bi, bs = load_cands(args.base, "test")
-    new = fuse(bi, bs, mi, ms, beta, args.topk, args.base_k)
-    save_cands(name, "test", qids, new, np.zeros(new.shape, dtype=np.float32))
+    new, new_sc = fuse(bi, bs, mi, ms, beta, args.topk, args.base_k, return_scores=True)
+    save_cands(name, "test", qids, new, new_sc)
     changed = np.mean([set(a[:10]) != set(b[:10]) for a, b in zip(new, bi)])
     print(f"[{name}/test] saved, top-10 changed for {changed:.1%} of queries")
 
