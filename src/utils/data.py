@@ -66,7 +66,9 @@ def load_expansions(use: bool):
 
 def all_item_texts(data, use_expansion=False, **kw):
     exp = load_expansions(use_expansion)
-    return [item_text(it, exp.get(i, ""), **kw) for i, it in enumerate(data["items"])]
+    orig = data.get("item_orig")  # QUICK mode: original catalog index of each kept item
+    return [item_text(it, exp.get(orig[i] if orig else i, ""), **kw)
+            for i, it in enumerate(data["items"])]
 
 
 def query_text(reviews, max_words_per_review: int = 0, sep: str = " | ") -> str:
