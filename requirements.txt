@@ -1,11 +1,14 @@
+# tested with Python 3.10 (SageMaker conda_pytorch); BM25 and Stage 3 also run on macOS CPU
 numpy
-tqdm
-torch
-transformers>=4.40
-bm25s
 scipy
+tqdm
+torch>=2.1               # bf16 autocast for the large cross-encoders
+transformers>=4.40       # final run used transformers 5.x
+huggingface_hub          # model and checkpoint downloads
+sentencepiece            # DeBERTa-v3 tokenizer
+protobuf>=7.36.1         # older protobuf breaks the DeBERTa-v3 tokenizer conversion
+tiktoken                 # tokenizer conversion fallback in recent transformers
+bm25s
 PyStemmer
-sentencepiece  # DeBERTa-v3 tokenizer
-protobuf
-tiktoken  # tokenizer conversion fallback in recent transformers
-openai  # only for src/llm/augment.py
+openai                   # only src/llm/augment.py (expansions are already committed)
+json-repair              # lenient parsing of LLM outputs

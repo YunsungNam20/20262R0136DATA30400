@@ -35,7 +35,8 @@ def memory_scores(tok, docs, rows, k):
     return items[idx], sc
 
 
-def fuse(base_idx, base_sc, mem_items, mem_sc, beta, topk, base_k, return_scores=False):
+def fuse(base_idx, base_sc, mem_items, mem_sc, beta, topk, base_k, return_scores=False,
+         t_query=None, t_item=None, gamma=0.0, rho=0.0, time_mode="median"):
     """Scores are z-normalised only over the base's own reranked window (first base_k):
     rerank stores placeholder scores below it, which would squash the z-scores."""
     out = np.empty((len(base_idx), topk), dtype=np.int64)
@@ -49,6 +50,21 @@ def fuse(base_idx, base_sc, mem_items, mem_sc, beta, topk, base_k, return_scores
         lo_m = min(zm.values())
         cand = set(row[:topk]) | set(zm)
         score = {c: zb.get(c, lo_b - 10) + beta * zm.get(c, lo_m) for c in cand}
+        if (gamma or rho) and t_query is not None:
+            # same product: reviews written in the same period, similar star ratings
+            timed = [c for c in cand if c in t_item]
+            if len(timed) > 1:
+                qm, qs, qr = t_query[0][i], t_query[1][i], t_query[2][i]
+                st = np.array([t_item[c] for c in timed])
+                if gamma:
+                    gap = np.abs(qm - st[:, 0])
+                    if time_mode == "tstat":
+                        gap = gap / np.sqrt(qs ** 2 + st[:, 1] ** 2 + 0.05)
+                    for c, v in zip(timed, zrow(-gap)):
+                        score[c] += gamma * v
+                if rho:
+                    for c, v in zip(timed, zrow(-np.abs(qr - st[:, 2]))):
+                        score[c] += rho * v
         top = sorted(score, key=score.get, reverse=True)[:topk]
         seen = set(top)
         rest = [c for c in row if c not in seen]
@@ -56,6 +72,39 @@ def fuse(base_idx, base_sc, mem_items, mem_sc, beta, topk, base_k, return_scores
         s_top = [score[c] for c in top]
         out_sc[i] = (s_top + [s_top[-1] - 1 - j for j in range(len(rest))])[:topk]
     return (out, out_sc) if return_scores else out
+
+
+def review_stats(test_qids):
+    """Per test query and per labeled gold item: median review year, year spread, mean rating."""
+    from src.utils.data import load_test, load_train
+
+    def stats(rows):
+        out = {}
+        for r in rows:
+            ts = [float(v["timestamp"]) / 1000 / 86400 / 365.25 + 1970
+                  for v in r["reviews"] if v.get("timestamp")]
+            rt = [float(v["rating"]) for v in r["reviews"] if v.get("rating")]
+            if ts:
+                out[r["query_id"]] = (np.median(ts), np.std(ts), np.mean(rt) if rt else 4.0)
+        return out
+
+    data = load_data()
+    train = load_train()
+    lab = stats(train)
+    qid2gold = {r["qid"]: r["gold"] for r in data["splits"]["full"]}
+    t_item = {qid2gold[q]: v for q, v in lab.items() if q in qid2gold}
+    test = stats(load_test())
+    arr = np.array([test.get(q, (np.nan, np.nan, np.nan)) for q in test_qids], dtype=float)
+    for j in range(3):
+        arr[:, j] = np.where(np.isnan(arr[:, j]), np.nanmedian(arr[:, j]), arr[:, j])
+
+    v = np.array(list(lab.values()))
+    rng = np.random.default_rng(0)
+    a, b = rng.integers(len(v), size=5000), rng.integers(len(v), size=5000)
+    print(f"time: within-query spread median {np.median(v[:, 1]):.2f} y, "
+          f"random labeled pair gap median {np.median(np.abs(v[a, 0] - v[b, 0])):.2f} y")
+    print(f"rating: random labeled pair gap of mean rating median {np.median(np.abs(v[a, 2] - v[b, 2])):.2f}")
+    return (arr[:, 0], arr[:, 1], arr[:, 2]), t_item
 
 
 def main():
@@ -68,6 +117,12 @@ def main():
     p.add_argument("--n_mem", type=int, default=2, help="reviews moved to memory in simulation")
     p.add_argument("--beta", type=float, default=None, help="skip the valid search")
     p.add_argument("--base_k", type=int, default=30, help="reranked window of the base run")
+    p.add_argument("--gamma", type=float, default=0.0,
+                   help="weight of review-time closeness to labeled items (test only)")
+    p.add_argument("--time_mode", default="median", choices=["median", "tstat"],
+                   help="tstat divides the gap by the combined spread of review years")
+    p.add_argument("--rho", type=float, default=0.0,
+                   help="weight of mean-rating closeness to labeled items (test only)")
     args = p.parse_args()
     name = args.name or f"{args.base}_mem"
     rng = random.Random(42)
@@ -112,7 +167,12 @@ def main():
     docs = {r["gold"]: join(r["reviews"]) for r in S["full"]}
     mi, ms = memory_scores(tok, docs, S["test"], args.mem_k)
     qids, bi, bs = load_cands(args.base, "test")
-    new, new_sc = fuse(bi, bs, mi, ms, beta, args.topk, args.base_k, return_scores=True)
+    t_query = t_item = None
+    if args.gamma or args.rho:
+        t_query, t_item = review_stats(qids)
+    new, new_sc = fuse(bi, bs, mi, ms, beta, args.topk, args.base_k, return_scores=True,
+                       t_query=t_query, t_item=t_item, gamma=args.gamma, rho=args.rho,
+                       time_mode=args.time_mode)
     save_cands(name, "test", qids, new, new_sc)
     changed = np.mean([set(a[:10]) != set(b[:10]) for a, b in zip(new, bi)])
     print(f"[{name}/test] saved, top-10 changed for {changed:.1%} of queries")

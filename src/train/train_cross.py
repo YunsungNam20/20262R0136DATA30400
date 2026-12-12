@@ -85,7 +85,7 @@ def main():
         mtext = MemoryText(data, args.expand, args.mem_n, args.mem_wpr)
 
     tok = load_tokenizer(args.base)
-    model = AutoModelForSequenceClassification.from_pretrained(args.base, num_labels=1).to(device)
+    model = AutoModelForSequenceClassification.from_pretrained(args.base, num_labels=1).float().to(device)
     if args.grad_ckpt:
         model.gradient_checkpointing_enable()
 

@@ -21,3 +21,6 @@ __pycache__/
 .env
 .DS_Store
 llm_logs/calls.jsonl
+
+# local transfer archives
+*.tgz
