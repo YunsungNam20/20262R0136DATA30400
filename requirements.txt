@@ -9,6 +9,8 @@ sentencepiece            # DeBERTa-v3 tokenizer
 protobuf>=7.36.1         # older protobuf breaks the DeBERTa-v3 tokenizer conversion
 tiktoken                 # tokenizer conversion fallback in recent transformers
 bm25s
+lightgbm>=4.0           # Stage 3 learned ranker (src/retrieval/ltr.py)
+scikit-learn             # required by lightgbm's ranker interface
 PyStemmer
 openai                   # only src/llm/augment.py (expansions are already committed)
 json-repair              # lenient parsing of LLM outputs

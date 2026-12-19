@@ -36,7 +36,7 @@ def memory_scores(tok, docs, rows, k):
 
 
 def fuse(base_idx, base_sc, mem_items, mem_sc, beta, topk, base_k, return_scores=False,
-         t_query=None, t_item=None, gamma=0.0, rho=0.0, time_mode="median"):
+         t_query=None, t_item=None, gamma=0.0, rho=0.0, time_mode="median", mem_only_gap=10.0):
     """Scores are z-normalised only over the base's own reranked window (first base_k):
     rerank stores placeholder scores below it, which would squash the z-scores."""
     out = np.empty((len(base_idx), topk), dtype=np.int64)
@@ -49,7 +49,8 @@ def fuse(base_idx, base_sc, mem_items, mem_sc, beta, topk, base_k, return_scores
         zm = dict(zip(mem_items[i].tolist(), zrow(mem_sc[i])))
         lo_m = min(zm.values())
         cand = set(row[:topk]) | set(zm)
-        score = {c: zb.get(c, lo_b - 10) + beta * zm.get(c, lo_m) for c in cand}
+        # memory hits outside the base list start mem_only_gap below the base window's floor
+        score = {c: zb.get(c, lo_b - mem_only_gap) + beta * zm.get(c, lo_m) for c in cand}
         if (gamma or rho) and t_query is not None:
             # same product: reviews written in the same period, similar star ratings
             timed = [c for c in cand if c in t_item]
@@ -121,6 +122,8 @@ def main():
                    help="weight of review-time closeness to labeled items (test only)")
     p.add_argument("--time_mode", default="median", choices=["median", "tstat"],
                    help="tstat divides the gap by the combined spread of review years")
+    p.add_argument("--mem_only_gap", type=float, default=10.0,
+                   help="base-score penalty for memory hits outside the base top-k (10 = effectively excluded)")
     p.add_argument("--rho", type=float, default=0.0,
                    help="weight of mean-rating closeness to labeled items (test only)")
     args = p.parse_args()
@@ -172,7 +175,7 @@ def main():
         t_query, t_item = review_stats(qids)
     new, new_sc = fuse(bi, bs, mi, ms, beta, args.topk, args.base_k, return_scores=True,
                        t_query=t_query, t_item=t_item, gamma=args.gamma, rho=args.rho,
-                       time_mode=args.time_mode)
+                       time_mode=args.time_mode, mem_only_gap=args.mem_only_gap)
     save_cands(name, "test", qids, new, new_sc)
     changed = np.mean([set(a[:10]) != set(b[:10]) for a, b in zip(new, bi)])
     print(f"[{name}/test] saved, top-10 changed for {changed:.1%} of queries")

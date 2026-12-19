@@ -123,9 +123,41 @@ $PY -m src.retrieval.rerank --model checkpoints/cross_deb --cands rerank8 --name
     --topk 30 $LARGE --expand --splits valid test
 
 # ---------------------------------------------------------------- Stage 3: test-time signals
-step "13. Review memory (beta 0.75) + review time (gamma 1.5) + one-to-one assignment (T 0.5)"
-$PY -m src.retrieval.memfuse --base rerank12 --base_k 30 --beta 0.75 --gamma 1.5 --name final_mem
-$PY -m src.retrieval.assign --base final_mem --temp 0.5 --k 30 --iters 50 --valid_base rerank12 --name final
+step "13a. DeBERTa ensemble on the top 50 (input of the learned ranker)"
+if [ "$QUICK" != "1" ] && [ -f precomputed/rerank12_50x_test.npz ] && [ "${RECOMPUTE_TOP50:-0}" != "1" ]; then
+  # exact score files of the submitted run (7.4 GPU hours to recompute; RECOMPUTE_TOP50=1 does it)
+  cp precomputed/rerank12_50x_valid.npz precomputed/rerank12_50x_test.npz cache/cands/
+else
+  $PY -m src.retrieval.rerank --model checkpoints/cross_deb --cands rerank8 --name rerank12_50x \
+      --topk 50 $LARGE --expand --splits valid test
+fi
+
+step "13b. Hand-set Stage 3 on the top 30 (review memory + time + memory-only items, assignment)"
+$PY -m src.retrieval.memfuse --base rerank12 --base_k 30 --beta 0.75 --gamma 1.5 --mem_only_gap 3 --name hand_mem
+$PY -m src.retrieval.assign --base hand_mem --temp 0.5 --k 30 --iters 50 --valid_base rerank12 --name final_hand
+
+step "13c. Hand-set Stage 3 on the top 50"
+$PY -m src.retrieval.memfuse --base rerank12_50x --base_k 50 --beta 0.75 --gamma 1.5 --name hand50_mem
+$PY -m src.retrieval.assign --base hand50_mem --temp 0.5 --k 30 --iters 50 --valid_base rerank12_50x --name final_hand50
+
+step "13d. Learned Stage 3, plain simulation (LambdaRank, 18 features, one model)"
+$PY -m src.retrieval.ltr --variant plain --name ltr_plain --cv
+$PY -m src.retrieval.assign --base ltr_plain --temp 0.5 --k 30 --iters 50 --valid_base rerank12 --name final_plain
+
+step "13e. Learned Stage 3, symmetric simulation + metadata gaps (10 bagged models)"
+$PY -m src.retrieval.ltr --variant symmeta --name ltr_sym --cv
+$PY -m src.retrieval.assign --base ltr_sym --temp 0.5 --k 30 --iters 50 --valid_base rerank12 --name final_sym
+
+step "13f. Learned Stage 3, symmetric simulation, pointwise classifier (10 bagged models)"
+$PY -m src.retrieval.ltr --variant symmeta --objective binary --name ltr_clf
+$PY -m src.retrieval.assign --base ltr_clf --temp 0.5 --k 30 --iters 50 --valid_base rerank12 --name final_clf
+
+step "13g. Reciprocal-rank blend of the five Stage 3 views (teacher for 13h)"
+$PY -m src.retrieval.blend --name final_blend --runs final_sym:1 final_clf:0.5 final_plain:0.25 final_hand:0.25 final_hand50:0.125
+
+step "13h. LambdaRank on the simulation + cross-fitted test pseudo-labels (>=4 of 5 views agree with the blend)"
+$PY -m src.retrieval.ltr --variant pseudo --teacher final_blend --agree 4 --name ltr_pl
+$PY -m src.retrieval.assign --base ltr_pl --temp 0.5 --k 30 --iters 50 --valid_base rerank12 --name final
 
 step "14. Submission"
 $PY -m src.predict --student_id "$STUDENT_ID" --source final

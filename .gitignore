@@ -2,8 +2,7 @@
 scratch/
 annotated/
 
-# data and generated files
-data/
+# generated files (data/ with the provided files is committed)
 cache/
 checkpoints/
 outputs/*.csv
@@ -24,3 +23,6 @@ llm_logs/calls.jsonl
 
 # local transfer archives
 *.tgz
+
+# experiment outputs in subfolders
+outputs/**/*.csv
